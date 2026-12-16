@@ -74,4 +74,8 @@ jobs:
           persist-credentials: false
 
       - name: Build Docker image
-        run: docker compose build
+        # Same official base tags as local builds, via AWS ECR Public for CI.
+        run: >-
+          docker compose build
+          --build-arg GO_BASE_IMAGE=public.ecr.aws/docker/library/golang:1.26-alpine
+          --build-arg ALPINE_BASE_IMAGE=public.ecr.aws/docker/library/alpine:3.23

@@ -1,4 +1,6 @@
-FROM golang:1.26-alpine AS builder
+ARG GO_BASE_IMAGE=golang:1.26-alpine
+ARG ALPINE_BASE_IMAGE=alpine:3.23
+FROM ${GO_BASE_IMAGE} AS builder
 
 WORKDIR /app
 
@@ -14,7 +16,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o killswitch-proxy .
 
 # --- Final image ---
-FROM alpine:3.23
+FROM ${ALPINE_BASE_IMAGE}
 
 # ca-certificates required for TLS connections to api.anthropic.com etc.
 RUN apk --no-cache add ca-certificates tzdata
