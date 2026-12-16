@@ -48,6 +48,8 @@ jobs:
         # Official Docker Library image, from the AWS Public ECR gallery.
         env:
           RKS_TEST_REDIS_IMAGE: public.ecr.aws/docker/library/redis:7.2-alpine
+          # Tests terminate their containers; the hosted runner is disposable.
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: cd proxy-engine && go test -tags integration -race ./core/... -v -timeout 120s
 
       - name: Scan for vulnerable dependencies
