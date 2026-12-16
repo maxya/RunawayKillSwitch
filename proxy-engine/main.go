@@ -62,7 +62,7 @@ func main() {
 
 	cfg, err := core.LoadConfig(configPath)
 	if err != nil {
-		slog.Error("failed to load config", "path", configPath, "error", err)
+		slog.Error("failed to load config; check CONFIG_PATH and YAML syntax")
 		os.Exit(1)
 	}
 

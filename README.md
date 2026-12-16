@@ -220,7 +220,7 @@ make clean        # Full teardown
 - **Small surface area** — only examines what it must: model strings, token counts, request frequency
 - **Local-only by default** — the host publishes ports 8530 and 8531 on IPv4 loopback. Do not expose the proxy or dashboard directly to the Internet or untrusted containers. For remote dashboard access, use a trusted tunnel to the loopback port. Keep config readable by the unprivileged container user.
 - **Redis failure policy** — the default preserves forwarding when Redis preflight fails. Set `KILLSWITCH_FAIL_CLOSED=true` when availability matters less than stopping unmetered upstream calls: failed preflight returns HTTP 503 and an already-tripped breaker returns 402. Post-response accounting is still best effort, and requests already in flight can complete.
-- **Sticky lock** — once tripped, stays tripped until explicit `POST /api/reset`; no automatic re-open
+- **Sticky lock** — while Redis retains its state, the breaker stays tripped until explicit `POST /api/reset`. Restarting or recreating Redis without persistence can clear the lock
 - **Config over code** — all tunable values in YAML; no recompile needed
 
 ## What This Is Not
