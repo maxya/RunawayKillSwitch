@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,11 +29,12 @@ import (
 var dashboardHTML []byte
 
 // webhookClient is used exclusively for circuit breaker notifications.
-var webhookClient = &http.Client{Timeout: 10 * time.Second}
+var webhookClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: refuseRedirect}
 
 // httpClient is shared across all proxy requests with a generous timeout for LLM responses.
 var httpClient = &http.Client{
-	Timeout: 120 * time.Second,
+	Timeout:       120 * time.Second,
+	CheckRedirect: refuseRedirect,
 	Transport: &http.Transport{
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 10,
@@ -38,11 +42,16 @@ var httpClient = &http.Client{
 	},
 }
 
+func refuseRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // ProxyServer holds the application state for HTTP handlers.
 type ProxyServer struct {
-	config  *core.Config
-	metrics *core.RedisMetricsStore
-	breaker *core.CircuitBreaker
+	config     *core.Config
+	metrics    *core.RedisMetricsStore
+	breaker    *core.CircuitBreaker
+	failClosed bool
 }
 
 func main() {
@@ -53,7 +62,7 @@ func main() {
 
 	cfg, err := core.LoadConfig(configPath)
 	if err != nil {
-		slog.Error("failed to load config", "path", configPath, "error", err)
+		slog.Error("failed to load config; check CONFIG_PATH and YAML syntax")
 		os.Exit(1)
 	}
 
@@ -62,16 +71,25 @@ func main() {
 		redisURL = "redis://state-db:6379/0"
 	}
 
+	failClosed := false
+	if value := os.Getenv("KILLSWITCH_FAIL_CLOSED"); value != "" {
+		failClosed, err = strconv.ParseBool(value)
+		if err != nil {
+			slog.Error("KILLSWITCH_FAIL_CLOSED must be a boolean")
+			os.Exit(1)
+		}
+	}
 	store, err := core.NewRedisMetricsStore(redisURL, cfg)
 	if err != nil {
-		slog.Error("failed to connect to Redis", "url", redisURL, "error", err)
+		slog.Error("failed to connect to Redis; verify REDIS_URL and configuration")
 		os.Exit(1)
 	}
 
 	srv := &ProxyServer{
-		config:  cfg,
-		metrics: store,
-		breaker: core.NewCircuitBreaker(store, cfg),
+		config:     cfg,
+		metrics:    store,
+		breaker:    core.NewCircuitBreaker(store, cfg),
+		failClosed: failClosed,
 	}
 
 	// Proxy mux — receives AI API traffic from agents
@@ -87,7 +105,7 @@ func main() {
 
 	adminServer := &http.Server{
 		Addr:              ":8531",
-		Handler:           adminMux,
+		Handler:           localAdminOnly(adminMux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -154,18 +172,16 @@ func (s *ProxyServer) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	blocked, reason, err := s.breaker.PreRequestCheck(ctx, promptHash)
-	if err != nil {
-		slog.Error("pre-request check failed, failing open", "error", err)
-	}
-	if blocked {
-		writeBlockedResponse(w, reason)
+	if !s.allowForward(w, blocked, reason, err) {
 		return
 	}
 
 	targetURL := buildUpstreamURL("https://api.anthropic.com", r.URL.Path, r.URL.RawQuery)
 	inputTokens, outputTokens := s.forwardRequest(w, r, bodyBytes, targetURL, "anthropic")
 
-	if triggered, triggerReason, err := s.breaker.PostResponseRecord(ctx, model, inputTokens, outputTokens); err != nil {
+	accountingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if triggered, triggerReason, err := s.breaker.PostResponseRecord(accountingCtx, model, inputTokens, outputTokens); err != nil {
 		slog.Error("post-response record error", "error", err)
 	} else if triggered {
 		slog.Info("circuit breaker triggered", "reason", triggerReason)
@@ -205,18 +221,16 @@ func (s *ProxyServer) handleOpenAICompat(w http.ResponseWriter, r *http.Request)
 	ctx := r.Context()
 
 	blocked, reason, err := s.breaker.PreRequestCheck(ctx, promptHash)
-	if err != nil {
-		slog.Error("pre-request check failed, failing open", "error", err)
-	}
-	if blocked {
-		writeBlockedResponse(w, reason)
+	if !s.allowForward(w, blocked, reason, err) {
 		return
 	}
 
 	targetURL := buildUpstreamURL(targetBaseURL, r.URL.Path, r.URL.RawQuery)
 	inputTokens, outputTokens := s.forwardRequest(w, r, bodyBytes, targetURL, provider)
 
-	if triggered, triggerReason, err := s.breaker.PostResponseRecord(ctx, model, inputTokens, outputTokens); err != nil {
+	accountingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if triggered, triggerReason, err := s.breaker.PostResponseRecord(accountingCtx, model, inputTokens, outputTokens); err != nil {
 		slog.Error("post-response record error", "error", err)
 	} else if triggered {
 		slog.Info("circuit breaker triggered", "reason", triggerReason)
@@ -253,10 +267,15 @@ func (s *ProxyServer) forwardRequest(w http.ResponseWriter, r *http.Request, bod
 
 	resp, err := httpClient.Do(outReq)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Upstream error: %v", err), http.StatusBadGateway)
+		slog.Warn("upstream request failed", "provider", provider)
+		http.Error(w, "Upstream request failed", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		http.Error(w, "Upstream redirects are not supported", http.StatusBadGateway)
+		return
+	}
 
 	hopByHop := map[string]bool{
 		"Transfer-Encoding": true,
@@ -371,7 +390,64 @@ func (s *ProxyServer) resolveOpenAITarget(model string) (baseURL string, provide
 	return "https://api.openai.com", "openai"
 }
 
+func (s *ProxyServer) allowForward(w http.ResponseWriter, blocked bool, reason string, err error) bool {
+	if blocked {
+		writeBlockedResponse(w, reason)
+		return false
+	}
+	if err == nil {
+		return true
+	}
+	if s.failClosed {
+		slog.Warn("breaker state unavailable; blocking upstream request")
+		http.Error(w, "Circuit breaker state unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	slog.Warn("breaker state unavailable; forwarding in compatibility mode")
+	return true
+}
+
 // Admin HTTP handlers
+func localAdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+			if host == "[::1]" {
+				host = "::1"
+			}
+		}
+		ip := net.ParseIP(host)
+		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			http.Error(w, "Dashboard requires a loopback host", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func sameOriginAdminRequest(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true // Preserve the local non-browser admin CLI.
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	origin, err := url.Parse(origins[0])
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return err == nil && origin.Scheme == scheme && strings.EqualFold(origin.Host, r.Host) &&
+		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && origin.Fragment == "" && !origin.ForceQuery
+}
 
 func (s *ProxyServer) serveUI(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -390,7 +466,6 @@ func (s *ProxyServer) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	summary, err := s.metrics.GetMetricsSummary(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -406,10 +481,8 @@ func (s *ProxyServer) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *ProxyServer) handleAPIReset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.WriteHeader(http.StatusNoContent)
+	if !sameOriginAdminRequest(r) {
+		http.Error(w, "Cross-origin dashboard requests are not allowed", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -445,10 +518,13 @@ func (s *ProxyServer) fireWebhook(reason string) {
 	data, _ := json.Marshal(payload)
 	resp, err := webhookClient.Post(s.config.Notifications.Webhook.URL, "application/json", bytes.NewReader(data))
 	if err != nil {
-		slog.Error("webhook delivery failed", "error", err)
+		slog.Error("webhook delivery failed")
 		return
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("webhook endpoint returned a non-success status", "status", resp.StatusCode)
+	}
 }
 
 // Helper functions

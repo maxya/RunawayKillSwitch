@@ -45,7 +45,7 @@ These are intentionally out of scope. Do not implement them.
 
 **Small surface area.** The proxy only examines what it must: model strings, token counts, request frequency. The less it touches, the fewer ways it can break.
 
-**Fail open on proxy errors.** If the proxy encounters an internal error (Redis timeout, parse failure), it should log the error and forward the request anyway, rather than blocking legitimate traffic. The circuit breaker should only block on deliberate decisions, not on infrastructure hiccups. *(Exception: if Redis is completely unavailable at startup, the proxy should not start.)*
+**Choose the Redis preflight failure policy.** The historical default forwards when Redis state cannot be checked; `KILLSWITCH_FAIL_CLOSED=true` rejects unchecked requests with HTTP 503. A known trip always returns 402. If Redis is unavailable at startup, the proxy does not start.
 
 **Sticky lock.** Once tripped, the breaker stays tripped. An automated re-open creates a false sense of safety — the underlying loop cause may still be present.
 

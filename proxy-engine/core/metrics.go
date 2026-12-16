@@ -56,9 +56,9 @@ func (s *RedisMetricsStore) IsLocked(ctx context.Context) (locked bool, reason s
 	return val == "1", reason, nil
 }
 
-// TriggerCircuitBreaker sets the lock flag and reason atomically via a Redis pipeline.
+// TriggerCircuitBreaker sets the lock flag and reason in one Redis transaction.
 func (s *RedisMetricsStore) TriggerCircuitBreaker(ctx context.Context, reason string) error {
-	pipe := s.client.Pipeline()
+	pipe := s.client.TxPipeline()
 	pipe.Set(ctx, lockKey, "1", 0)
 	pipe.Set(ctx, lockReasonKey, reason, 0)
 	_, err := pipe.Exec(ctx)
@@ -67,7 +67,7 @@ func (s *RedisMetricsStore) TriggerCircuitBreaker(ctx context.Context, reason st
 
 // ResetCircuitBreaker clears the lock, reason, and prompt history. Spend counters are preserved.
 func (s *RedisMetricsStore) ResetCircuitBreaker(ctx context.Context) error {
-	pipe := s.client.Pipeline()
+	pipe := s.client.TxPipeline()
 	pipe.Del(ctx, lockKey)
 	pipe.Del(ctx, lockReasonKey)
 	pipe.Del(ctx, promptHistoryKey)
