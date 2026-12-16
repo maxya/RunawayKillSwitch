@@ -4,6 +4,7 @@ package core_test
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/runaway-killswitch/proxy-engine/core"
@@ -14,8 +15,12 @@ import (
 func startRedis(t *testing.T) (redisURL string, cleanup func()) {
 	t.Helper()
 	ctx := context.Background()
+	image := os.Getenv("RKS_TEST_REDIS_IMAGE")
+	if image == "" {
+		image = "redis:7.2-alpine"
+	}
 	req := testcontainers.ContainerRequest{
-		Image:        "redis:7.2-alpine",
+		Image:        image,
 		ExposedPorts: []string{"6379/tcp"},
 		WaitingFor:   wait.ForLog("Ready to accept connections"),
 	}

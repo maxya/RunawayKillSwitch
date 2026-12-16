@@ -35,7 +35,7 @@ jobs:
 
       - name: Install golangci-lint
         run: |
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
 
       - name: golangci-lint
         run: cd proxy-engine && golangci-lint run ./...
@@ -45,6 +45,9 @@ jobs:
 
       # The integration suite starts disposable Redis containers on the runner.
       - name: Run integration tests
+        # Official Docker Library image, from the AWS Public ECR gallery.
+        env:
+          RKS_TEST_REDIS_IMAGE: public.ecr.aws/docker/library/redis:7.2-alpine
         run: cd proxy-engine && go test -tags integration -race ./core/... -v -timeout 120s
 
       - name: Scan for vulnerable dependencies
