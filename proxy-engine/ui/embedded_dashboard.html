@@ -196,7 +196,7 @@
       btn.textContent = 'Resetting...';
       try {
         const r = await fetch('/api/reset', { method: 'POST' });
-        const d = await r.json();
+        if (!r.ok) throw new Error('Reset failed: ' + r.status);
         btn.textContent = '✓ Reset';
         setTimeout(() => { btn.textContent = 'Reset Circuit Breaker'; btn.disabled = false; }, 2500);
         poll();

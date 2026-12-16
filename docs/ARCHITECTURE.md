@@ -9,7 +9,7 @@ RunawayKillSwitch is a network-transparent reverse proxy that sits between an au
 | Component | Image / Language | Role |
 |-----------|-----------------|------|
 | `proxy-engine` | Go 1.22, Alpine | Reverse proxy, circuit breaker logic, admin UI |
-| `state-db` | Redis 7.2 Alpine | Spend counters, lock state, prompt hash history |
+| `state-db` | Redis 8 Alpine | Spend counters, lock state, prompt hash history |
 
 No external services, no cloud dependencies, no persistent volumes beyond in-memory Redis state.
 
@@ -130,7 +130,7 @@ Anthropic requests (`/v1/messages`) always route to `https://api.anthropic.com`.
 
 ## Admin API
 
-Both endpoints are on port 8531 and include `Access-Control-Allow-Origin: *`.
+Both endpoints are on the local dashboard’s port 8531. The host port is loopback-only by default. The dashboard requires a loopback Host; reset accepts the same-origin dashboard and local non-browser clients, without cross-origin access.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|

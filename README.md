@@ -106,7 +106,7 @@ Every request passes through a **5-stage interception lifecycle**:
 └─────────────────────────────────────────────────────────────┘
 ```
 
-**Stack:** Go 1.22 + Redis 7.2, ~15MB final container image, zero external dependencies beyond Docker.
+**Stack:** Go 1.26 + Redis 8, ~15MB final container image, zero external dependencies beyond Docker.
 
 ## Dashboard
 
@@ -187,7 +187,7 @@ curl -s http://localhost:8531/api/status | python3 -m json.tool
 |------|---------|
 | 8530 | AI API proxy — point agents here |
 | 8531 | Admin dashboard + REST API |
-| 6379 | Redis (internal; exposed for local inspection) |
+| 6379 | Redis (Compose network only; inspect with `docker compose exec state-db redis-cli`) |
 
 ## Makefile
 
@@ -218,7 +218,8 @@ make clean        # Full teardown
 
 - **Transparency** — invisible to agents during normal operation; any behavior an agent can't reproduce by calling the provider directly is a defect
 - **Small surface area** — only examines what it must: model strings, token counts, request frequency
-- **Fail open** — internal errors (Redis timeout, parse failure) log a warning and forward the request; the breaker only blocks on deliberate decisions
+- **Local-only by default** — the host publishes ports 8530 and 8531 on IPv4 loopback. Do not expose the proxy or dashboard directly to the Internet or untrusted containers. For remote dashboard access, use a trusted tunnel to the loopback port. Keep config readable by the unprivileged container user.
+- **Redis failure policy** — the default preserves forwarding when Redis preflight fails. Set `KILLSWITCH_FAIL_CLOSED=true` when availability matters less than stopping unmetered upstream calls: failed preflight returns HTTP 503 and an already-tripped breaker returns 402. Post-response accounting is still best effort, and requests already in flight can complete.
 - **Sticky lock** — once tripped, stays tripped until explicit `POST /api/reset`; no automatic re-open
 - **Config over code** — all tunable values in YAML; no recompile needed
 

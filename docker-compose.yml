@@ -5,13 +5,18 @@ services:
       dockerfile: Dockerfile
     container_name: killswitch-engine
     ports:
-      - "8530:8530"
-      - "8531:8531"
+      - "127.0.0.1:8530:8530"
+      - "127.0.0.1:8531:8531"
     environment:
       - REDIS_URL=redis://state-db:6379/0
       - CONFIG_PATH=/app/config/killswitch.yaml
+      - KILLSWITCH_FAIL_CLOSED=${KILLSWITCH_FAIL_CLOSED:-false}
     volumes:
-      - ./config:/app/config
+      - ./config:/app/config:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       state-db:
         condition: service_healthy
@@ -25,9 +30,7 @@ services:
   state-db:
     image: redis:8-alpine
     container_name: killswitch-db
-    command: redis-server --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lru
-    ports:
-      - "127.0.0.1:6379:6379"
+    command: redis-server --appendonly no --maxmemory 128mb --maxmemory-policy noeviction
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

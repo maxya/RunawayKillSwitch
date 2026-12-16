@@ -22,6 +22,8 @@ RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /app/killswitch-proxy .
 
+USER 10001:10001
+
 EXPOSE 8530 8531
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \

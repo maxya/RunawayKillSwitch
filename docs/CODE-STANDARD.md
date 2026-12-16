@@ -442,17 +442,12 @@ if err := client.Ping(ctx).Err(); err != nil {
 }
 ```
 
-### Fail open on infrastructure errors
-Distinguish **infrastructure errors** (Redis timeout, parse failure) from **business decisions** (breaker tripped, loop detected). Infrastructure errors log a warning and allow the request through — a flaky Redis connection should not take down proxy functionality. Business decisions block the request.
+### Explicit preflight failure policy
+A known circuit breaker trip always blocks. A Redis preflight error allows forwarding only in the default compatibility mode; with strict mode enabled, return HTTP 503 without forwarding. Do not include connection URLs or credentials in logs or client error responses.
 
 ```go
 blocked, reason, err := s.breaker.PreRequestCheck(ctx, promptHash)
-if err != nil {
-    slog.Error("pre-request check failed, failing open", "error", err)
-    // fall through — do not block the request
-}
-if blocked {
-    writeBlockedResponse(w, reason)
+if !s.allowForward(w, blocked, reason, err) {
     return
 }
 ```
